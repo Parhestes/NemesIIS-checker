@@ -47,6 +47,14 @@ The exploit chain uses `.aspx` files that exist on every standard Windows instal
 - Windows PowerShell 5.1 or PowerShell 7+
 - Administrator rights
 - WinRM access to the target hosts (only needed for `-ComputerName`)
+- For agent-based mass scans: a file share where `Domain Computers` can write (only needed for `-OutputPath` on a UNC path)
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `Check-NemesIIS-CVE-2026-142748.ps1` | Scanner. Checks the local host or remote hosts. |
+| `Merge-NemesIISResults.ps1` | Combines the per-host CSV files into one report and prints a summary. |
 
 ## Usage
 
@@ -71,10 +79,72 @@ powershell.exe -ExecutionPolicy Bypass -File .\Check-NemesIIS-CVE-2026-142748.ps
 
 | Parameter | Description |
 |---|---|
-| `-ComputerName <string[]>` | Remote hosts to check through `Invoke-Command` (WinRM). If not set, the local host is checked. |
+| `-ComputerName <string[]>` | Remote hosts to check through `Invoke-Command` (WinRM). Accepts an array or a comma-, semicolon- or space-separated list. If not set, the local host is checked. |
+| `-ThrottleLimit <int>` | How many remote hosts are scanned in parallel (default `32`). |
 | `-Hunt` | Also search logs, processes and files for signs of compromise. |
 | `-LogDays <int>` | How many days back the hunt looks (default `7`). |
-| `-Json` | Print results as JSON for SIEM or automation. |
+| `-Json` | Print the full results as JSON for SIEM or automation. |
+| `-Summary` | Print one line per host. Useful for deployment tools that capture script output. |
+| `-DetailedExitCodes` | Return a different exit code for each status (see [Exit codes](#exit-codes)). |
+| `-OutputPath <path>` | Write one CSV per host (`<HOST>.csv`) to this folder or UNC share. |
+
+## Mass scanning
+
+There are two ways to scan many hosts. Both write one CSV per host into a common folder. `Merge-NemesIISResults.ps1` then combines those files into a single report.
+
+### Option A: Push over WinRM from one admin workstation
+
+Use this when WinRM is enabled on the targets and you have admin rights on them.
+
+```powershell
+# hosts.txt contains one hostname per line
+.\Check-NemesIIS-CVE-2026-142748.ps1 -ComputerName (Get-Content .\hosts.txt) `
+    -Summary -DetailedExitCodes -OutputPath .\results -ThrottleLimit 50
+
+# Same, with the IoC hunt
+.\Check-NemesIIS-CVE-2026-142748.ps1 -ComputerName (Get-Content .\hosts.txt) `
+    -Hunt -Summary -DetailedExitCodes -OutputPath .\results
+```
+
+If a host cannot be reached, it is reported as `UNREACHABLE` and the connection error is written to `Reason`. It does not silently drop out of the report.
+
+You can also build the host list from Active Directory:
+
+```powershell
+$hosts = Get-ADComputer -Filter 'OperatingSystem -like "*Server*" -and Enabled -eq $true' | Select-Object -ExpandProperty DNSHostName
+.\Check-NemesIIS-CVE-2026-142748.ps1 -ComputerName $hosts -Summary -DetailedExitCodes -OutputPath .\results
+```
+
+### Option B: Run locally on each host with a deployment tool
+
+Use this with any endpoint management, RMM, EDR or software deployment tool that can run a PowerShell script on many hosts. Group Policy startup scripts and scheduled tasks also work. Configure the tool to run this command on the targets:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Check-NemesIIS-CVE-2026-142748.ps1 -Summary -DetailedExitCodes -OutputPath \\fileserver\NemesIIS$
+```
+
+- **Exit code:** most deployment tools show the exit code per host, so `-DetailedExitCodes` lets you filter the hosts by status in the tool's console. Many tools mark any non-zero exit code as "failed". In this context, "failed" means the host needs action. If you only want vulnerable hosts flagged, configure `0,12` as success codes.
+- **Script output:** `-Summary` prints one line per host, so the result can be read in the tool's output or log view without opening any files:
+  ```text
+  CVE-2026-142748 | WEB01 | VULNERABLE | 4.x (4.8.1)=4.8.9300.0/fixed 4.8.9366.0/VULNERABLE | IIS=True ASPNET=True RebootPending=False | IoC=0
+  ```
+- **Central share:** `-OutputPath` writes `<HOST>.csv` to the share. Deployment tools usually run scripts as `SYSTEM`, which uses the **computer account** on the network. Give the `Domain Computers` group write permission on the share; read permission is not needed. One file per host avoids write conflicts.
+- **32-bit agents:** some agents start 32-bit PowerShell on 64-bit Windows. In that case, Windows hides part of the 64-bit registry from the script. The script detects this and restarts itself in 64-bit PowerShell automatically.
+
+### Combining the results
+
+```powershell
+.\Merge-NemesIISResults.ps1 -InputPath \\fileserver\NemesIIS$ -ReportPath .\NemesIIS-Report.csv
+```
+
+The merge script:
+- writes a single CSV report, sorted by priority: IoC first, then `VULNERABLE`, `VULNERABLE (NOT EXPOSED)`, and so on
+- prints the number of hosts per status
+- lists the hosts that have IoC findings and the hosts that are exposed and vulnerable
+
+The CSV can be opened in Excel or imported into a SIEM or CMDB.
+
+CSV columns: `ScanTime, Host, Status, OS, OSBuild, NetFx4, NetFx35, IIS, ASPNET, PendingReboot, Components, IoCCount, IoC, Reason`
 
 ## Results
 
@@ -85,6 +155,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\Check-NemesIIS-CVE-2026-142748.ps
 | `PATCHED (REBOOT PENDING)` | The files are patched, but the server has not restarted. `w3wp.exe` may still be running the old DLL. | Reboot the server. |
 | `PATCHED` | All `System.Web.dll` versions are at or above the fixed version. | None |
 | `NOT AFFECTED` | No .NET Framework 3.5/4.x `System.Web.dll` was found. | None |
+| `UNREACHABLE` | The remote host could not be scanned (WinRM, credentials or firewall). Only with `-ComputerName`. | Fix the connection, or scan the host with a deployment tool. |
 
 ### About `VULNERABLE (NOT EXPOSED)`
 
@@ -105,14 +176,17 @@ If you find a .NET web application there, treat the host as `VULNERABLE`.
 
 ### Exit codes
 
-| Code | Meaning |
-|---|---|
-| `0` | Patched, or not affected |
-| `1` | Vulnerable (includes `NOT EXPOSED`) |
-| `2` | Unknown or error |
-| `3` | IoC found (overrides the other codes) |
+| Default | `-DetailedExitCodes` | Meaning |
+|---|---|---|
+| `0` | `0` | `PATCHED` or `NOT AFFECTED` |
+| `1` | `10` | `VULNERABLE` |
+| `1` | `11` | `VULNERABLE (NOT EXPOSED)` |
+| `0` | `12` | `PATCHED (REBOOT PENDING)` |
+| `2` | `13` | `UNKNOWN` |
+| `2` | `14` | `UNREACHABLE` |
+| `3` | `20` | IoC found (only with `-Hunt`, overrides the others) |
 
-In bulk scans, use the `Status` field from `-Json` to tell `VULNERABLE` and `VULNERABLE (NOT EXPOSED)` apart. Both return exit code `1`.
+If several hosts are scanned in one run, the script returns the most severe code. Use `-DetailedExitCodes` for bulk scans. With the default codes, `VULNERABLE` and `VULNERABLE (NOT EXPOSED)` both return `1` and cannot be told apart.
 
 ### Example output
 
