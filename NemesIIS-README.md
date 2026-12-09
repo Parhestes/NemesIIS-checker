@@ -1,0 +1,163 @@
+# NemesIIS Checker (CVE-2026-142748)
+
+A PowerShell script that checks Windows hosts for **CVE-2026-142748 ("NemesIIS")**, a critical remote code execution vulnerability in ASP.NET on .NET Framework. It can also look for signs that the vulnerability was already exploited.
+
+> **Safe to run:** The script only checks file versions. It does **not** send exploit payloads and does **not** change the system.
+
+## About the vulnerability
+
+| | |
+|---|---|
+| **CVE** | [CVE-2026-142748](https://www.cve.org/CVERecord?id=CVE-2026-142748) |
+| **Name** | NemesIIS |
+| **Type** | CWE-94: Code Injection |
+| **CVSS 3.1** | **9.8 Critical** (`AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`) |
+| **Affected** | .NET Framework 3.5 and 4.6.2 – 4.8.1 on Windows 10, Windows 11 and Windows Server 2016 – 2025 |
+| **Disclosed** | 2026-12-08 |
+
+Specially crafted characters in a URL path can inject attacker-controlled code into the source that ASP.NET generates and compiles. Examples are encoded Unicode quotation marks and line separators such as `%E2%80%A8`. An unauthenticated attacker can use this to run code on the server.
+
+The exploit chain uses `.aspx` files that exist on every standard Windows install. **A server does not need to run a custom ASP.NET site to be affected.** According to CERT-EU, a public proof of concept exists and in-the-wild exploitation has been observed.
+
+## What the script checks
+
+1. **Installed .NET Framework versions:** reads the 4.x release key and the 3.5 install flag from the registry.
+2. **`System.Web.dll` file version:** compares it with the patched versions from the CVE record. Both 32-bit and 64-bit Framework folders are checked.
+3. **Attack surface:** checks whether IIS (`W3SVC`) is installed and ASP.NET is enabled.
+4. **Pending reboot:** the patch has no effect until the server restarts.
+5. **IoC hunt (optional, `-Hunt`):**
+   - Searches IIS and `HTTPERR` logs for these patterns: `%E2%80%A8`/`%E2%80%A9`, encoded Unicode quotes, cookieless tokens like `(X(...))`, and `/.../` or `\..\` sequences
+   - Finds suspicious child processes of `w3wp.exe`, the IIS worker process (`cmd`, `powershell`, `certutil`, and similar)
+   - Lists `.aspx`/`.ashx`/`.asmx`/`.config` files that were recently created or changed under `inetpub\wwwroot`
+   - Searches recently generated `.cs`/`.vb` files in `Temporary ASP.NET Files` for suspicious code
+
+### Patched versions (`System.Web.dll`)
+
+| .NET Framework | Fixed in |
+|---|---|
+| 4.8.1 | `4.8.9366.0` |
+| 4.8 | `4.8.4813.0` |
+| 4.6.2 / 4.7 / 4.7.1 / 4.7.2 | `4.7.4152.0` |
+| 3.5 on Windows 10 1607 / Server 2016 | `2.0.50727.8990` |
+| 3.5 on Windows 10 1809 / Server 2019, or with 4.8 installed | `2.0.50727.9077` |
+| 3.5 with 4.8.1 installed (Windows 11, Server 2022/2025, Windows 10 21H2/22H2) | `2.0.50727.9192` |
+
+## Requirements
+
+- Windows PowerShell 5.1 or PowerShell 7+
+- Administrator rights
+- WinRM access to the target hosts (only needed for `-ComputerName`)
+
+## Usage
+
+```powershell
+# Version check on the local host
+.\Check-NemesIIS-CVE-2026-142748.ps1
+
+# Version check plus IoC hunt over the last 14 days of logs
+.\Check-NemesIIS-CVE-2026-142748.ps1 -Hunt -LogDays 14
+
+# Remote hosts over WinRM, JSON output
+.\Check-NemesIIS-CVE-2026-142748.ps1 -ComputerName web01,web02 -Json
+```
+
+If PowerShell blocks the script because of the execution policy:
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\Check-NemesIIS-CVE-2026-142748.ps1
+```
+
+### Parameters
+
+| Parameter | Description |
+|---|---|
+| `-ComputerName <string[]>` | Remote hosts to check through `Invoke-Command` (WinRM). If not set, the local host is checked. |
+| `-Hunt` | Also search logs, processes and files for signs of compromise. |
+| `-LogDays <int>` | How many days back the hunt looks (default `7`). |
+| `-Json` | Print results as JSON for SIEM or automation. |
+
+## Results
+
+| Status | Meaning | Action |
+|---|---|---|
+| `VULNERABLE` | Unpatched `System.Web.dll` and IIS/ASP.NET is enabled. The host can be exploited remotely. | **Patch and reboot right away.** Run with `-Hunt`. |
+| `VULNERABLE (NOT EXPOSED)` | Unpatched `System.Web.dll`, but IIS/ASP.NET is not enabled. | Patch in the normal cycle. First confirm that no other web app on the host serves ASP.NET outside IIS (see below). |
+| `PATCHED (REBOOT PENDING)` | The files are patched, but the server has not restarted. `w3wp.exe` may still be running the old DLL. | Reboot the server. |
+| `PATCHED` | All `System.Web.dll` versions are at or above the fixed version. | None |
+| `NOT AFFECTED` | No .NET Framework 3.5/4.x `System.Web.dll` was found. | None |
+
+### About `VULNERABLE (NOT EXPOSED)`
+
+The script only checks IIS for exposure. It does **not** detect ASP.NET that runs outside IIS, for example:
+
+- IIS Express
+- Applications that host ASP.NET themselves (`ApplicationHost.CreateApplicationHost`)
+- Web servers built into third-party products
+
+To check for other listeners on the host:
+
+```powershell
+Get-NetTCPConnection -State Listen | Where-Object LocalPort -in 80,443,8080,8443
+netsh http show servicestate
+```
+
+If you find a .NET web application there, treat the host as `VULNERABLE`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Patched, or not affected |
+| `1` | Vulnerable (includes `NOT EXPOSED`) |
+| `2` | Unknown or error |
+| `3` | IoC found (overrides the other codes) |
+
+In bulk scans, use the `Status` field from `-Json` to tell `VULNERABLE` and `VULNERABLE (NOT EXPOSED)` apart. Both return exit code `1`.
+
+### Example output
+
+```text
+=== CVE-2026-142748 (NemesIIS) ===
+Host         : WEB01
+OS           : Windows Server 2022 21H2 (build 20348)
+NET 4.x      : 4.8.1 (Release 533325)
+NET 3.5      : False
+IIS / ASP.NET: True / True
+Reboot pend. : False
+
+Family      Version    FixedIn    State      File
+------      -------    -------    -----      ----
+4.x (4.8.1) 4.8.9300.0 4.8.9366.0 VULNERABLE C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll
+
+RESULT       : VULNERABLE
+  - Unpatched System.Web.dll + IIS/ASP.NET enabled (remotely exploitable).
+```
+
+## Remediation
+
+1. Install the latest .NET Framework security update. Microsoft says this is the main way to fully fix the vulnerability.
+2. Update third-party ASP.NET applications to vendor versions that include the fix.
+3. **Restart** the server, then run the script again and confirm `PATCHED`.
+4. As extra protection, apply Microsoft's Azure WAF custom rules (Front Door and Application Gateway) or equivalent WAF rules. They complement the patch; they do not replace it.
+5. If `-Hunt` reports findings, or if the host was exposed before patching, look for compromise before you rotate keys or secrets:
+   - web shells
+   - new or modified `.aspx` files
+   - unexpected child processes of `w3wp.exe`
+
+## Limitations
+
+- The check is based on file versions. A backported or custom build could be reported wrongly.
+- The CVE record lists two different fixed builds of .NET 3.5 for Server 2019 (`.8990` and `.9077`). The script uses the higher one, `.9077`, so a patched Server 2019 host can be reported as vulnerable.
+- The `w3wp.exe` child process check only shows processes running at the moment of the scan. For history, use EDR or Sysmon telemetry.
+- The IoC patterns are leads for investigation, not confirmed indicators. Expect some false positives and new exploit variants that they miss.
+
+## References
+
+- [CVE-2026-142748 – CVE.org](https://www.cve.org/CVERecord?id=CVE-2026-142748)
+- [MSRC Security Update Guide – CVE-2026-142748](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748)
+- [Microsoft Tech Community – Upgrade guidance and Azure WAF mitigations](https://techcommunity.microsoft.com/blog/azurenetworksecurityblog/addressing-cve-2026-142748-upgrade-guidance-and-azure-waf-mitigations/4580359)
+- [CERT-EU Security Advisory 2026-024](https://cert.europa.eu/publications/security-advisories/2026-024/)
+
+## Disclaimer
+
+Use this tool only on systems you own or are authorized to assess. It is provided as-is, without any warranty.
