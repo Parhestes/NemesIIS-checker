@@ -49,12 +49,7 @@ The exploit chain uses `.aspx` files that exist on every standard Windows instal
 - WinRM access to the target hosts (only needed for `-ComputerName`)
 - For agent-based mass scans: a file share where `Domain Computers` can write (only needed for `-OutputPath` on a UNC path)
 
-## Files
-
-| File | Purpose |
-|---|---|
-| `Check-NemesIIS-CVE-2026-142748.ps1` | Scanner. Checks the local host or remote hosts. |
-| `Merge-NemesIISResults.ps1` | Combines the per-host CSV files into one report and prints a summary. |
+Everything is in a single file: `Check-NemesIIS-CVE-2026-142748.ps1`. The same script scans hosts and, with `-MergeResults`, combines the results into one report.
 
 ## Usage
 
@@ -87,10 +82,12 @@ powershell.exe -ExecutionPolicy Bypass -File .\Check-NemesIIS-CVE-2026-142748.ps
 | `-Summary` | Print one line per host. Useful for deployment tools that capture script output. |
 | `-DetailedExitCodes` | Return a different exit code for each status (see [Exit codes](#exit-codes)). |
 | `-OutputPath <path>` | Write one CSV per host (`<HOST>.csv`) to this folder or UNC share. |
+| `-MergeResults <path>` | Merge mode: does not scan. Combines all per-host CSV files in this folder into one report and prints a summary. |
+| `-ReportPath <path>` | Output file for `-MergeResults` (default `.\NemesIIS-Report_<yyyyMMdd_HHmm>.csv`). |
 
 ## Mass scanning
 
-There are two ways to scan many hosts. Both write one CSV per host into a common folder. `Merge-NemesIISResults.ps1` then combines those files into a single report.
+There are two ways to scan many hosts. Both write one CSV per host into a common folder. When the scan is finished, run the same script once with `-MergeResults` to combine those files into a single report.
 
 ### Option A: Push over WinRM from one admin workstation
 
@@ -134,10 +131,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Check-NemesIIS-CVE-202
 ### Combining the results
 
 ```powershell
-.\Merge-NemesIISResults.ps1 -InputPath \\fileserver\NemesIIS$ -ReportPath .\NemesIIS-Report.csv
+.\Check-NemesIIS-CVE-2026-142748.ps1 -MergeResults \\fileserver\NemesIIS$ -ReportPath .\NemesIIS-Report.csv
 ```
 
-The merge script:
+In merge mode the script does not scan anything. It:
 - writes a single CSV report, sorted by priority: IoC first, then `VULNERABLE`, `VULNERABLE (NOT EXPOSED)`, and so on
 - prints the number of hosts per status
 - lists the hosts that have IoC findings and the hosts that are exposed and vulnerable
