@@ -2,7 +2,7 @@
 
 A PowerShell script that checks Windows hosts for **CVE-2026-142748 ("NemesIIS")**, a critical remote code execution vulnerability in ASP.NET on .NET Framework. It can also look for signs that the vulnerability was already exploited.
 
-> **Safe to run:** The script only checks file versions. It does **not** send exploit payloads and does **not** change the system.
+> **Safe to run:** All checks are read-only. The script does **not** send exploit payloads and does **not** change the system configuration. It writes files only when you use `-OutputPath` or `-MergeResults`.
 
 ## About the vulnerability
 
@@ -17,12 +17,32 @@ A PowerShell script that checks Windows hosts for **CVE-2026-142748 ("NemesIIS")
 
 Specially crafted characters in a URL path can inject attacker-controlled code into the source that ASP.NET generates and compiles. Examples are encoded Unicode quotation marks and line separators such as `%E2%80%A8`. An unauthenticated attacker can use this to run code on the server.
 
-The exploit chain uses `.aspx` files that exist on every standard Windows install. **A server does not need to run a custom ASP.NET site to be affected.** According to CERT-EU, a public proof of concept exists and in-the-wild exploitation has been observed.
+The exploit chain uses `.aspx` files that exist on every standard Windows install. **A server does not need to run a custom ASP.NET site to be affected:** if IIS with the ASP.NET feature is enabled and .NET Framework is unpatched, that is enough. According to CERT-EU, a public proof of concept exists and in-the-wild exploitation has been observed.
+
+### What is affected and what is not
+
+The vulnerable code is in **ASP.NET** (`System.Web.dll`), and ASP.NET ships as part of **.NET Framework**. That is why the CVE lists ".NET Framework" as the product and the fix comes with the .NET Framework security update.
+
+| Component | Affected? |
+|---|---|
+| **.NET Framework** 3.5 and 4.6.2 – 4.8.1, which includes classic ASP.NET 2.0 – 4.x (Web Forms, MVC 5, Web API 2, `.aspx`/`.ashx`/`.asmx`) | ✅ Yes |
+| **.NET** 5 / 6 / 8 / 9 / 10 (formerly .NET Core) | ❌ No |
+| **ASP.NET Core** (including the Hosting Bundle) | ❌ No |
+| Classic **ASP** (`.asp`, VBScript) | ❌ No |
+
+A host that runs only ASP.NET Core apps **can still be affected** if .NET Framework on it is unpatched and the classic ASP.NET feature is enabled in IIS. In that case the attack targets the built-in `.aspx` files, not the ASP.NET Core app.
+
+Two questions decide the risk:
+
+1. **Is the host vulnerable?** Compare the `System.Web.dll` file version with the fixed version. This answer alone is enough to decide whether to patch.
+2. **Is it exposed?** Check whether IIS with ASP.NET is enabled and reachable over the network. This decides how urgently to patch.
+
+> Do **not** rely on the .NET Framework `Release` registry value or on the ".NET Framework 4.8.1" entry in installed programs alone. They show the major version only and do **not** change when monthly security updates are installed. A patched host and an unpatched host look the same.
 
 ## What the script checks
 
-1. **Installed .NET Framework versions:** reads the 4.x release key and the 3.5 install flag from the registry.
-2. **`System.Web.dll` file version:** compares it with the patched versions from the CVE record. Both 32-bit and 64-bit Framework folders are checked.
+1. **Installed .NET Framework versions:** reads the 4.x release key and the 3.5 install flag from the registry. These values only select which fixed version to compare against.
+2. **`System.Web.dll` file version:** compares it with the patched versions from the CVE record. This is the actual vulnerability check. The 32-bit (`Framework`) and 64-bit (`Framework64`) copies are checked separately, so each .NET family appears **twice** in the output. They are the same component, not separate findings.
 3. **Attack surface:** checks whether IIS (`W3SVC`) is installed and ASP.NET is enabled.
 4. **Pending reboot:** the patch has no effect until the server restarts.
 5. **IoC hunt (optional, `-Hunt`):**
@@ -41,6 +61,9 @@ The exploit chain uses `.aspx` files that exist on every standard Windows instal
 | 3.5 on Windows 10 1607 / Server 2016 | `2.0.50727.8990` |
 | 3.5 on Windows 10 1809 / Server 2019, or with 4.8 installed | `2.0.50727.9077` |
 | 3.5 with 4.8.1 installed (Windows 11, Server 2022/2025, Windows 10 21H2/22H2) | `2.0.50727.9192` |
+| 4.5.x – 4.6.1 (out of support) | No fix available. Shown as `UNSUPPORTED` and counted as vulnerable. Upgrade to 4.8 or 4.8.1. |
+
+If both 3.5 and 4.x are installed, both must be patched. One unpatched family is enough for the host to be vulnerable.
 
 ## Requirements
 
@@ -154,6 +177,8 @@ CSV columns: `ScanTime, Host, Status, OS, OSBuild, NetFx4, NetFx35, IIS, ASPNET,
 | `NOT AFFECTED` | No .NET Framework 3.5/4.x `System.Web.dll` was found. | None |
 | `UNREACHABLE` | The remote host could not be scanned (WinRM, credentials or firewall). Only with `-ComputerName`. | Fix the connection, or scan the host with a deployment tool. |
 
+**`VULNERABLE` with `Reboot pend. : True`:** Windows replaces some files only during a restart. If the update was installed but the host was not restarted, `System.Web.dll` can still show the old version. Restart and run the check again before you start patching.
+
 ### About `VULNERABLE (NOT EXPOSED)`
 
 The script only checks IIS for exposure. It does **not** detect ASP.NET that runs outside IIS, for example:
@@ -198,6 +223,7 @@ Reboot pend. : False
 
 Family      Version    FixedIn    State      File
 ------      -------    -------    -----      ----
+4.x (4.8.1) 4.8.9300.0 4.8.9366.0 VULNERABLE C:\Windows\Microsoft.NET\Framework\v4.0.30319\System.Web.dll
 4.x (4.8.1) 4.8.9300.0 4.8.9366.0 VULNERABLE C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll
 
 RESULT       : VULNERABLE
@@ -218,6 +244,7 @@ RESULT       : VULNERABLE
 ## Limitations
 
 - The check is based on file versions. A backported or custom build could be reported wrongly.
+- Exposure is detected for IIS only (`W3SVC` present and the ASP.NET feature enabled). An IIS service that is installed but stopped still counts as exposed, because it can be started at any time.
 - The CVE record lists two different fixed builds of .NET 3.5 for Server 2019 (`.8990` and `.9077`). The script uses the higher one, `.9077`, so a patched Server 2019 host can be reported as vulnerable.
 - The `w3wp.exe` child process check only shows processes running at the moment of the scan. For history, use EDR or Sysmon telemetry.
 - The IoC patterns are leads for investigation, not confirmed indicators. Expect some false positives and new exploit variants that they miss.
