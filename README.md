@@ -53,17 +53,41 @@ Two questions decide the risk:
 
 ### Patched versions (`System.Web.dll`)
 
+Source: MSRC Security Update Guide (fixed build per KB).
+
 | .NET Framework | Fixed in |
 |---|---|
-| 4.8.1 | `4.8.9366.0` |
+| 4.8.1 | `4.8.9366.0` (Windows 11 26H2: `4.8.10011.0`) |
 | 4.8 | `4.8.4813.0` |
 | 4.6.2 / 4.7 / 4.7.1 / 4.7.2 | `4.7.4152.0` |
 | 3.5 on Windows 10 1607 / Server 2016 | `2.0.50727.8990` |
-| 3.5 on Windows 10 1809 / Server 2019, or with 4.8 installed | `2.0.50727.9077` |
-| 3.5 with 4.8.1 installed (Windows 11, Server 2022/2025, Windows 10 21H2/22H2) | `2.0.50727.9192` |
+| 3.5 on Windows 10 1809 / Server 2019 | `2.0.50727.9077` |
+| 3.5 on all newer versions (Windows 10 21H2/22H2, Windows 11, Server 2022/2025) | `2.0.50727.9192` |
 | 4.5.x – 4.6.1 (out of support) | No fix available. Shown as `UNSUPPORTED` and counted as vulnerable. Upgrade to 4.8 or 4.8.1. |
 
 If both 3.5 and 4.x are installed, both must be patched. One unpatched family is enough for the host to be vulnerable.
+
+### Fix KBs (December 8, 2026)
+
+KBs are **OS-specific**. A KB for one Windows version cannot be installed on another (for example, the Server 2019 KBs do not apply to Server 2022). Each OS has an umbrella KB that Windows Update/WSUS offers. That umbrella KB then installs the version-specific KB that matches the .NET version on the host.
+
+| OS | Umbrella KB (offered) | Installed .NET | Version-specific KB (installed) |
+|---|---|---|---|
+| Windows Server 2016 / Windows 10 1607 | – | 3.5 + 4.6.2 – 4.7.2 | KB5134786 |
+| Windows Server 2016 / Windows 10 1607 | – | 4.8 | KB5137295 |
+| Windows Server 2019 / Windows 10 1809 | KB5139772 | 3.5 + 4.7.2 | KB5137290 |
+| Windows Server 2019 / Windows 10 1809 | KB5139772 | 3.5 + 4.8 | KB5137289 |
+| Windows Server 2022 | KB5139776 | 3.5 + 4.8 | KB5137287 |
+| Windows Server 2022 | KB5139776 | 3.5 + 4.8.1 | KB5137284 |
+| Windows Server 2025, Windows 11 24H2 / 25H2 | – | 3.5 + 4.8.1 | KB5137282 |
+| Windows 10 22H2 | KB5139773 | 3.5 + 4.8 | KB5137288 |
+| Windows 10 22H2 | KB5139773 | 3.5 + 4.8.1 | KB5137285 |
+| Windows 10 21H2 | KB5139806 | 3.5 + 4.8 | KB5137288 |
+| Windows 10 21H2 | KB5139806 | 3.5 + 4.8.1 | KB5137285 |
+| Windows 11 26H1 | – | 3.5 / 4.8.1 | KB5138063 / KB5137297 |
+| Windows 11 26H2 | – | 3.5 + 4.8.1 | KB5137299 |
+
+The umbrella KB is usually **not** listed as an installed update. Check for the version-specific KB or, better, the `System.Web.dll` file version. Any later .NET Framework cumulative update also contains the fix.
 
 ## Requirements
 
@@ -245,7 +269,6 @@ RESULT       : VULNERABLE
 
 - The check is based on file versions. A backported or custom build could be reported wrongly.
 - Exposure is detected for IIS only (`W3SVC` present and the ASP.NET feature enabled). An IIS service that is installed but stopped still counts as exposed, because it can be started at any time.
-- The CVE record lists two different fixed builds of .NET 3.5 for Server 2019 (`.8990` and `.9077`). The script uses the higher one, `.9077`, so a patched Server 2019 host can be reported as vulnerable.
 - The `w3wp.exe` child process check only shows processes running at the moment of the scan. For history, use EDR or Sysmon telemetry.
 - The IoC patterns are leads for investigation, not confirmed indicators. Expect some false positives and new exploit variants that they miss.
 
